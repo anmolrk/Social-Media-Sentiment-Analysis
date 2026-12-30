@@ -24,7 +24,7 @@ The pipeline has three stages: preprocessing, tokenization, and sequence modelli
 
 **Model:** A Keras Sequential model with a learned embedding layer (vocab=10,000, dim=16), two stacked Bidirectional LSTM layers (20 units each), and a final Dense(4) + softmax output for the four sentiment classes. Loss is `sparse_categorical_crossentropy` (labels are integers, not one-hot). The model is trained with Adam and an EarlyStopping callback.
 
-The notebook runs in two phases: first on a random 10% subset of training data for fast iteration, then on the full training set with the held-out validation CSV as test data.
+The notebook runs in two phases: first on a random 10% subset of training data for fast iteration, then on the full training set, split by Tweet_ID into training, validation and never-seen test tweets. `twitter_validation.csv` is also scored, but it overlaps with the training file (see Results).
 
 ---
 
@@ -35,7 +35,7 @@ Social-Media-Sentiment-Analysis/
 ├── index.ipynb # Full pipeline: preprocessing, model definition, training, evaluation
 ├── data/
 │ ├── twitter_training.csv # Training split (~74,000 tweets, 4 sentiment classes, entity-labelled)
-│ └── twitter_validation.csv # Held-out test split (~1,000 tweets)
+│ └── twitter_validation.csv # ~1,000 tweets; every tweet ID also appears in the training file
 └── README.md
 ```
 
@@ -67,13 +67,26 @@ jupyter notebook index.ipynb
 
 ## Results
 
-The notebook reports a final accuracy score on the validation set after full training. The exact value depends on when EarlyStopping halts training.
+Numbers from the run saved in `index.ipynb` (December 2026, after the fixes below):
 
-**Expected confusion pattern (post-fix):** Neutral class will have the lowest recall — it is the smallest class (~18% of training data) and most texturally similar to both Positive and Irrelevant. The dominant off-diagonal in the confusion matrix will be Irrelevant predicted as Neutral (and vice versa) — both classes avoid strong evaluative language. Positive/Negative confusion will be lower because these classes are more lexically distinct.
+| Evaluation | Accuracy |
+|---|---|
+| Prototype, 10% subset, random 80/20 split | 58.5% (validation; inflated by the same leak, see below) |
+| Full data, `twitter_validation.csv` | 78.5% |
+| **Full data, tweets never seen in training (split by Tweet_ID)** | **50.1%** |
 
-**Deployment blocker:** The Keras `Tokenizer` is not serialised — the model cannot be used for inference without retraining from scratch. If a different tokenizer is loaded at inference, the integer-to-word mapping differs and the model produces silently wrong predictions with no error signal.
+Chance level is about 25–28% (four classes, the largest is 28.5% of the test file).
 
-**Post-review correction:** During review, two bugs were identified and corrected in the notebook. The test data was being tokenized with `texts_to_matrix` (bag-of-words) instead of `texts_to_sequences` (integer index sequences) — the form the model's embedding layer actually expects. EarlyStopping was also monitoring training accuracy (`'accuracy'`) instead of validation accuracy (`'val_accuracy'`), meaning stopping was triggered by memorization rather than generalization. Both have been fixed. The evaluation outputs visible in the notebook were captured before these corrections and are noted as such inline. The prototype run on the 10% subset was unaffected by both bugs and remains a valid approximate estimate.
+**The 50.1% is the real result.** The dataset repeats each tweet several times with small rewordings under the same Tweet_ID (about six rows per ID), and every tweet ID in `twitter_validation.csv` also appears in `twitter_training.csv`, about half of them word for word. So any random split, and the provided validation file, put copies of the same tweet on both sides and inflate the score: an earlier run with random splits reported 94.1% on `twitter_validation.csv`. Splitting by Tweet_ID keeps every version of a tweet on one side. On that split the model is best after the first epoch (training 61%, validation 50%), and after that training accuracy climbs to about 88% while validation drops: it learns the rewordings, not the sentiment.
+
+**Deployment blocker:** The Keras `Tokenizer` is not serialised — the model cannot be used for inference without retraining from scratch.
+
+**Fixes made in December 2026.** The notebook is from 2022. Revisiting it, I found and fixed three problems:
+1. The test tweets were turned into bag-of-words vectors (`texts_to_matrix`) instead of word-index sequences (`texts_to_sequences`), which is what the embedding layer expects. The 2022 run reported 28.8% because of this.
+2. EarlyStopping watched training accuracy instead of validation accuracy, so it never stopped on overfitting. It now watches `val_accuracy` and restores the best weights.
+3. The full run used `twitter_validation.csv` both to decide when to stop and to report the final score. Training now stops on a validation split taken from the training data, and the leak above is handled by splitting by Tweet_ID.
+
+A random seed is now set, so a rerun gives the same numbers.
 
 ---
 
@@ -97,7 +110,7 @@ The notebook reports a final accuracy score on the validation set after full tra
 
 **Serialise the tokenizer.** Call `tokenizer_to_json()` and save alongside the model weights before the notebook ends. A saved model without its tokenizer is not deployable.
 
-**Add a proper three-way split.** The current 90/10 split uses the same 10% for both EarlyStopping monitoring and final evaluation. A separate held-out test set would produce a valid generalisation estimate. The `twitter_validation.csv` is already held out and is the correct final test set — the 90/10 `train_test_split` should be renamed `train`/`val` and used only for callback monitoring.
+**Fight the overfitting directly.** On tweets the model has never seen it peaks after one epoch. Dropout on the LSTM layers, a smaller model or pretrained embeddings (below) are the first things to try, measured on the Tweet_ID split.
 
 ---
 
